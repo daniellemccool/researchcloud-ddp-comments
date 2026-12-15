@@ -153,6 +153,13 @@ repair path yet); the desk does not create that account (Danielle, 2026-11-02;
 - A release that bumps the 4CAT pin is adopted by a running workspace only through
   `init.sh update <tag>`, which maps the new copy's tag onto the GHCR mirror and
   runs 4CAT's migrations then.
+- The init script gives nginx a restart policy: `/etc/systemd/system/nginx.service.d/retry.conf`
+  (`Restart=on-failure`, `RestartSec=15s`; ADR-0028), written at launch and at reattach beside SURF's
+  `override.conf`, which is left alone. Without it, a restart of nginx that meets a failed lookup of
+  SURF's gateway (`host not found in upstream "gw.live.surfresearchcloud.nl"`, seen after the nightly
+  unattended upgrade) leaves the site refusing connections until `sudo systemctl start nginx`.
+  `init.sh update` does not write the file: a workspace launched on an earlier release gets it at its
+  next reattach, or by hand.
 
 ## Throwaway launch 1
 

@@ -79,6 +79,17 @@ a_mode() {
 	[ "$m" = "$3" ] || a_fail "$1: mode $m != $3"
 }
 
+RETRY_DIR=etc/systemd/system/nginx.service.d
+
+# a_retry_conf asserts the drop-in holds exactly its three lines, mode 0644.
+a_retry_conf() {
+	local f=$SYSROOT/$RETRY_DIR/retry.conf
+	a_file "$f"
+	a_eq "retry.conf content" "$(cat "$f")" "$(printf '[Service]\nRestart=on-failure\nRestartSec=15s')"
+	a_eq "retry.conf line count" "$(wc -l <"$f")" "3"
+	a_mode "retry.conf mode" "$f" "644"
+}
+
 run_case() {
 	local name=$1
 	shift
@@ -124,12 +135,14 @@ desk() { printf '%s/data/vol1/desk' "$SYSROOT"; }
 envval() { grep "^$1=" "$SYSROOT/repo/deploy/.env" | cut -d= -f2-; }
 
 # a_nothing_written asserts that a refused run left nothing behind: no desk
-# root (and so no layout directories), no deploy/.env, no nginx files.
+# root (and so no layout directories), no deploy/.env, no nginx location
+# files and no retry drop-in.
 a_nothing_written() {
 	[ ! -e "$(desk)" ] || a_fail "desk root was written"
 	[ ! -e "$SYSROOT/repo/deploy/.env" ] || a_fail ".env was written"
 	[ -z "$(ls -A "$SYSROOT/etc/nginx/app-location-conf.d")" ] ||
 		a_fail "nginx files were written"
+	[ ! -e "$SYSROOT/$RETRY_DIR/retry.conf" ] || a_fail "retry.conf was written"
 }
 
 # a_no_update_leftovers asserts that a failed update left no *.failed.*
@@ -280,6 +293,8 @@ case_ok_fresh() {
 	[ -x "$SYSROOT/usr/local/bin/desk" ] || a_fail "wrapper not executable"
 	grep -q "deploy/compose.yml" "$SYSROOT/usr/local/bin/desk" ||
 		a_fail "wrapper does not name the compose path"
+	a_retry_conf
+	a_out_has "init: nginx retry: $SYSROOT/$RETRY_DIR/retry.conf"
 }
 
 case_python_repr_params() {
@@ -586,6 +601,8 @@ case_reattach() {
 	d=$(desk)
 	gate1=$(cat "$d/secrets/gate")
 	pg1=$(cat "$d/secrets/4cat-postgres")
+	echo garbage >"$SYSROOT/$RETRY_DIR/retry.conf"
+	chmod 0600 "$SYSROOT/$RETRY_DIR/retry.conf"
 	run_init
 	a_rc 0
 	a_out_has "reattach"
@@ -597,6 +614,7 @@ case_reattach() {
 		grep -q "$gate2" "$SYSROOT/etc/nginx/app-location-conf.d/$f" ||
 			a_fail "$f does not hold the new gate secret"
 	done
+	a_retry_conf
 }
 
 case_reattach_newer_layout() {
@@ -611,6 +629,51 @@ case_reattach_newer_layout() {
 	a_rc 2
 	a_err_has "layout_version"
 	a_eq "gate unchanged" "$(cat "$d/secrets/gate")" "$gate1"
+}
+
+# retry-leaves-surf-dropin
+case_retry_leaves_surf_dropin() {
+	mkdir -p "$SYSROOT/$RETRY_DIR"
+	printf '# See RSC-6736 for more info\n[Unit]\nWants=systemd-resolved.service\nAfter=systemd-resolved.service\n' \
+		>"$SYSROOT/$RETRY_DIR/override.conf"
+	chmod 0640 "$SYSROOT/$RETRY_DIR/override.conf"
+	cp -p "$SYSROOT/$RETRY_DIR/override.conf" "$SYSROOT/override.before"
+	run_init
+	a_rc 0
+	a_retry_conf
+	cmp -s "$SYSROOT/override.before" "$SYSROOT/$RETRY_DIR/override.conf" ||
+		a_fail "SURF's drop-in changed"
+	a_mode "SURF's drop-in mode" "$SYSROOT/$RETRY_DIR/override.conf" "640"
+}
+
+# retry-policy-no
+case_retry_policy_no() {
+	export DESK_TEST_NGINX_RESTART=no
+	run_init
+	a_rc 2
+	a_err_has "nginx: restart policy is [no] after writing retry.conf"
+	a_retry_conf
+}
+
+# retry-policy-empty
+case_retry_policy_empty() {
+	export DESK_TEST_NGINX_RESTART=
+	run_init
+	a_rc 2
+	a_err_has "nginx: restart policy is [] after writing retry.conf"
+	a_retry_conf
+}
+
+# retry-policy-passes
+case_retry_policy_passes() {
+	export DESK_TEST_NGINX_RESTART=on-failure
+	run_init
+	a_rc 0
+	a_retry_conf
+	export DESK_TEST_NGINX_RESTART=always
+	run_init
+	a_rc 0
+	a_out_has "reattach"
 }
 
 case_sha_mismatch() {
@@ -1345,6 +1408,10 @@ run_case too-many-digits case_too_many_digits
 run_case fourcat-mirror-ref case_fourcat_mirror_ref
 run_case reattach case_reattach
 run_case reattach-newer-layout case_reattach_newer_layout
+run_case retry-leaves-surf-dropin case_retry_leaves_surf_dropin
+run_case retry-policy-no case_retry_policy_no
+run_case retry-policy-empty case_retry_policy_empty
+run_case retry-policy-passes case_retry_policy_passes
 run_case sha-mismatch case_sha_mismatch
 run_case apply-mode case_apply_mode
 run_case bad-mode case_bad_mode

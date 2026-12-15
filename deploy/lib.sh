@@ -601,6 +601,41 @@ install_nginx() {
 	fi
 }
 
+# nginx_restart_policy prints nginx's effective Restart= value as systemd
+# reports it, or the value of DESK_TEST_NGINX_RESTART when that is set, even
+# to nothing (tests). When systemctl fails, the value printed is empty;
+# systemctl's own message still goes to stderr.
+nginx_restart_policy() {
+	if [ -n "${DESK_TEST_NGINX_RESTART+x}" ]; then
+		printf '%s\n' "$DESK_TEST_NGINX_RESTART"
+		return 0
+	fi
+	nrp_value=$(systemctl show nginx -p Restart --value) || nrp_value=""
+	printf '%s\n' "$nrp_value"
+}
+
+# install_nginx_retry writes nginx's retry drop-in (ADR-0028) beside SURF's
+# own drop-in, which it never reads or writes, reloads systemd's unit files
+# and stops init when nginx's restart policy is then still no or empty; the
+# file stays. With DESK_NO_NGINX=1 (tests) the file is still written and
+# systemd is left alone; the policy is then checked only when
+# DESK_TEST_NGINX_RESTART is set.
+install_nginx_retry() {
+	retry_dir=$SYSROOT/etc/systemd/system/nginx.service.d
+	mkdir -p "$retry_dir"
+	printf '[Service]\nRestart=on-failure\nRestartSec=15s\n' >"$retry_dir/retry.conf"
+	chmod 0644 "$retry_dir/retry.conf"
+	if [ "${DESK_NO_NGINX:-0}" != "1" ]; then
+		systemctl daemon-reload || die "nginx: daemon-reload failed"
+	fi
+	if [ "${DESK_NO_NGINX:-0}" != "1" ] || [ -n "${DESK_TEST_NGINX_RESTART+x}" ]; then
+		retry_policy=$(nginx_restart_policy)
+		case $retry_policy in
+		'' | no) die "nginx: restart policy is [$retry_policy] after writing retry.conf" ;;
+		esac
+	fi
+}
+
 # fetch_template downloads the release artifact (or copies DESK_TEMPLATE_FILE
 # when DESK_NO_FETCH=1) to a temp file and verifies template_sha256 against it.
 # It sets TEMPLATE_TMP to the verified temp path and prints nothing, so the
@@ -779,6 +814,7 @@ platform_mode() {
 	write_env
 	write_desk_json
 	install_nginx
+	install_nginx_retry
 	install_template "$TEMPLATE_TMP"
 	pull_images "$REPO_ROOT/deploy/compose.yml"
 	write_wrapper
@@ -786,6 +822,7 @@ platform_mode() {
 	echo "init: desk root: $DESK_ROOT"
 	echo "init: .env: $REPO_ROOT/deploy/.env"
 	echo "init: nginx: $SYSROOT/etc/nginx/app-location-conf.d/desk.conf $SYSROOT/etc/nginx/app-location-conf.d/fourcat.conf"
+	echo "init: nginx retry: $SYSROOT/etc/systemd/system/nginx.service.d/retry.conf"
 	echo "init: template: $DESK_ROOT/templates/release/$(param desk_platform)-$PIN_ZSV"
 	if [ "${DESK_NO_DOCKER:-0}" = "1" ]; then
 		echo "init: images: skipped (DESK_NO_DOCKER=1)"
