@@ -11,7 +11,7 @@ priority: default
 
 ## Decision
 
-On the platform-invoked initialisation path, run once as root before compose up, the init script validates every parameter, writes `.env`, `desk.json`, the volume layout and the two nginx location files, pulls the pinned images, fetches and checks the template artifact, runs `nginx -t` and reloads nginx once, and starts no container and builds no image.
+On the platform-invoked initialisation path, run once as root before compose up, the init script validates every parameter, writes `.env`, `desk.json`, the volume layout, the two nginx location files and the nginx retry drop-in (ADR-0028), pulls the pinned images, fetches and checks the template artifact, runs `nginx -t`, reloads nginx once and reloads systemd's unit files once, and starts no container and builds no image.
 
 ## Guidance
 
